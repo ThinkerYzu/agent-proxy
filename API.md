@@ -62,7 +62,9 @@ state that outlives the proxy.
 | `agent-proxy --resume` (no id) | the same; the proxy resolves it rather than opening the inner's picker, which it could not answer | from the end |
 | `agent-proxy --resume <uuid> --fork-session` | a **new** session branched off that one; `ready` names the fork, not the original | skipping the copy of the original's history that the fork is backfilled with |
 
-Two things worth knowing:
+Session lookup and transcript reads use `$CLAUDE_CONFIG_DIR/projects` when
+`CLAUDE_CONFIG_DIR` is nonempty in the proxy's launch environment. An unset or
+empty value uses `~/.claude/projects`.
 
 - **`--continue` and a bare `--resume` pick the newest transcript in the
   directory**, and the proxy then passes `--resume <id>` explicitly — so the id

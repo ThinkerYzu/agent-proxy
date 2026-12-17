@@ -17,11 +17,10 @@ module docstrings for the reasoning — `turn_tracker.py` on what moves a turn,
 
 ## Status
 
-**v0.3.1** adds structured questions and client permission approvals, and is
-the first PyPI release as `thinkeryzu-agent-proxy`. The command remains
-`agent-proxy` and Python imports remain `agentproxy`. See the
-[release notes](https://github.com/ThinkerYzu/agent-proxy/blob/master/RELEASE-NOTES.md)
-for changes since v0.2.0. The earlier v0.3.0 release was withdrawn.
+**v0.3.2** honors `CLAUDE_CONFIG_DIR` for Claude transcript reads and session
+lookup. v0.3.1 added structured questions and client permission approvals
+and was the first PyPI release as `thinkeryzu-agent-proxy`. The earlier v0.3.0
+release was withdrawn. See the [release notes](RELEASE-NOTES.md).
 
 ```bash
 echo '{"type":"submit","text":"Reply with exactly: PONG"}' | agent-proxy
@@ -96,7 +95,7 @@ uvx --from thinkeryzu-agent-proxy agent-proxy --help
 
 For a project environment, use `uv pip install thinkeryzu-agent-proxy` or
 `pip install thinkeryzu-agent-proxy`. Pin with
-`thinkeryzu-agent-proxy==0.3.1` when needed. Claude/Codex must be installed and
+`thinkeryzu-agent-proxy==0.3.2` when needed. Claude/Codex must be installed and
 authenticated separately.
 
 Older GitHub tags used distribution metadata named `agent-proxy`; update
@@ -105,7 +104,7 @@ and the command name are unchanged. GitHub also provides a wheel, source
 archive and installable tag:
 
 ```bash
-pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.1'
+pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.2'
 ```
 
 [RELEASING.md](https://github.com/ThinkerYzu/agent-proxy/blob/master/RELEASING.md)

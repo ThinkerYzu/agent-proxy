@@ -133,7 +133,7 @@ Claude/Codex are separately installed binaries; pip/uv cannot install or sign
 in to them. GitHub tags remain an alternative:
 
 ```bash
-pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.1'
+pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.2'
 ```
 
 ## Cancelling or withdrawing
