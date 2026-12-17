@@ -435,3 +435,70 @@ def run(
                 os.close(fd)
             except OSError:
                 pass
+
+
+def run_backend_events(proxy, source, stdin: IO[bytes], server_out: int) -> str:
+    """Drive client stdin, a backend event file descriptor and the signal pipe.
+
+    Returns why it stopped: `stop` (client gone, nothing owed),
+    `server_eof`, `signal` or `failed`. Stdin is read raw and split here,
+    for `io_loop`'s reason: a buffered reader can hold a line `select`
+    cannot see.
+    """
+    sel = selectors.DefaultSelector()
+    sel.register(stdin, selectors.EVENT_READ, "stdin")
+    sel.register(server_out, selectors.EVENT_READ, "server")
+    sig_r, sig_w = os.pipe()
+    os.set_blocking(sig_r, False)
+    os.set_blocking(sig_w, False)
+    sel.register(sig_r, selectors.EVENT_READ, "signal")
+
+    def on_signal(_signo, _frame):
+        try:
+            os.write(sig_w, b"\x00")
+        except OSError:
+            pass
+
+    previous = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            previous[sig] = signal.signal(sig, on_signal)
+        except (ValueError, OSError):
+            pass
+
+    stdin_buffer = b""
+    stdin_open = True
+    try:
+        while True:
+            for key, _ in sel.select(0.2):
+                if key.data == "signal":
+                    return "signal"
+                if key.data == "server":
+                    data = os.read(server_out, 65536)
+                    if not data:
+                        return "server_eof"
+                    proxy.on_messages(source.feed(data))
+                elif key.data == "stdin":
+                    data = os.read(stdin.fileno(), 65536)
+                    if not data:
+                        sel.unregister(stdin)
+                        stdin_open = False
+                        proxy.on_stdin_eof()
+                        continue
+                    *lines, stdin_buffer = (stdin_buffer + data).split(b"\n")
+                    for raw in lines:
+                        text = raw.strip().decode("utf-8", errors="replace")
+                        if text:
+                            log.log_text("stdin.in", text)
+                            proxy.on_stdin_line(text)
+            proxy.on_tick()
+            if proxy.failed:
+                return "failed"
+            if not stdin_open and proxy.should_stop():
+                return "stop"
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        sel.close()
+        os.close(sig_r)
+        os.close(sig_w)

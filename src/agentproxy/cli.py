@@ -36,6 +36,8 @@ from agentproxy.io_loop import (
 from agentproxy.liveness import Liveness
 from agentproxy.input_bridge import InputBridge
 from agentproxy.user_input import InputRequests, input_timeout
+from agentproxy.opencode_cli import serve_opencode
+from agentproxy.opencode_proxy import AGENT_OPENCODE
 from agentproxy.orphans import OrphanReaper
 from agentproxy.protocol import Emitter
 from agentproxy.proxy import AGENT_CLAUDE, Proxy
@@ -97,9 +99,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--agent",
-        choices=(AGENT_CLAUDE, AGENT_CODEX),
+        choices=(AGENT_CLAUDE, AGENT_CODEX, AGENT_OPENCODE),
         default=AGENT_CLAUDE,
-        help="the inner agent: an interactive claude TUI (default), or codex app-server",
+        help="the inner agent: an interactive claude TUI (default), codex app-server, or the OpenCode native server",
     )
     return parser
 
@@ -311,6 +313,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args, passthrough = _build_parser().parse_known_args(argv)
     if args.agent == AGENT_CODEX:
         return serve_codex(sys.stdin.buffer, sys.stdout, passthrough=passthrough, user_input=args.user_input, bypass_permissions=not args.no_bypass_permissions)
+    if args.agent == AGENT_OPENCODE:
+        return serve_opencode(sys.stdin.buffer, sys.stdout, passthrough,
+                              user_input=args.user_input, approvals=args.no_bypass_permissions)
     return serve(sys.stdin.buffer, sys.stdout, passthrough=passthrough, user_input=args.user_input, bypass_permissions=not args.no_bypass_permissions)
 
 

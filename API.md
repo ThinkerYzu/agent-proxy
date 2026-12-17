@@ -23,7 +23,8 @@ process; the client owns the process's lifetime.
 default, is an interactive `claude` on a pty, and everything below this
 section describes it unless it says otherwise. `codex` is `codex app-server`
 over JSON-RPC, with the same commands and messages; what differs is in
-[The codex agent](#the-codex-agent).
+[The codex agent](#the-codex-agent). The source checkout also provides a
+local [OpenCode backend](#the-opencode-agent) using native HTTP and server-sent events.
 
 Arguments the proxy does not recognise go to the inner `claude`, so
 `agent-proxy --resume 4f0d… --model opus` works. Five rules apply to that
@@ -276,7 +277,7 @@ What a client may rely on:
 | `thinking` | assistant reasoning | `text` |
 | `tool_use` | the assistant called a tool | `tool`, `input`, `tool_use_id` |
 | `tool_result` | a tool returned | `tool_use_id`, `content`, `is_error` |
-| `turn_end` | a turn finished | `basis`, `outcome`, `usage`; `error` (codex only) — the agent's own reason a turn failed |
+| `turn_end` | a turn finished | `basis`, `outcome`, `usage`; optional `error` from a structured backend |
 | `task_start` | background work was launched | `task` (`{id, kind}`), `summary` (string or null), `command` (string or null) |
 | `task_end` | background work ended | `task` (`{id, kind}`), `status`, `exit_code` (int or null), `output` (string or null) |
 | `orphan_start` | a process was reparented to the proxy | `process` (`{pid, command}`); see [Orphaned processes](#orphaned-processes) |
@@ -402,12 +403,13 @@ selects a native permission option.
 
 ## User input
 
-Available in v0.3.1. Launch with
-`--user-input` to relay structured questions for either backend:
+Claude and Codex support questions as of v0.3.1. OpenCode support is available
+in the source branch. Launch with `--user-input` to relay structured questions:
 
 ```bash
 AGENTPROXY_INPUT_TIMEOUT_S=3600 agent-proxy --user-input
 AGENTPROXY_INPUT_TIMEOUT_S=3600 agent-proxy --agent codex --user-input
+AGENTPROXY_INPUT_TIMEOUT_S=3600 agent-proxy --agent opencode --user-input
 ```
 
 The default deadline is **24 hours** (`86400` seconds). Set
@@ -520,6 +522,9 @@ changed. An explicit disable may leave the tool unavailable. Codex's native
 questions. `isOther` permits text, and `isSecret` supplies the secret marker.
 An optional native `autoResolutionMs` is exposed as `auto_resolution_ms`,
 including in status, but does not authorize choosing a default answer.
+
+OpenCode uses native question forms and submits accepted answers through the
+session form endpoint. See the [OpenCode launch settings](#the-opencode-agent).
 
 ## Orphaned processes
 
@@ -667,6 +672,34 @@ appear on this path. Cancelling an unowned turn is refused, as for claude.
 `AGENTPROXY_LOG`, `AGENTPROXY_FALLBACK_STALL_S`,
 `AGENTPROXY_FALLBACK_UNMATCHED_S` and `AGENTPROXY_KILL_ORPHANS` apply as for
 claude; the pty and dialog settings do not.
+
+## The OpenCode agent
+
+`agent-proxy --agent opencode` launches OpenCode 2.6.1 or later as a private server on an ephemeral loopback port. The proxy authenticates over HTTP and consumes its server-sent events. OpenCode uses your configured model providers, credentials, and billing, which may include per-token charges.
+
+| Setting | Behavior |
+|---|---|
+| `--model provider/model` | Select a configured OpenCode model. Omit to use OpenCode's model selection, including the saved model on resume. |
+| `--opencode-local-only` | Restrict the launch to an OpenAI-compatible loopback provider. Select a local model with `--model NAME` or `AGENTPROXY_OPENCODE_MODEL`. |
+| `AGENTPROXY_OPENCODE_LOCAL_URL` | HTTP endpoint for `--opencode-local-only`. Defaults to `http://127.0.0.1:11434/v1`. |
+| `--opencode-allow-hosted` | Explicitly select the default configured-provider behavior. |
+| `AGENTPROXY_OPENCODE_BIN` | Executable path or command name, default `opencode`. |
+| `--resume ID` / `-r ID` | Resume an OpenCode session in the working project. |
+| `--continue` / `-c` / bare `--resume` | Resume the newest top-level session for the working directory, or start fresh if none exists. |
+| `--fork-session` | Fork the session named by `--resume` or selected by `--continue`. |
+| `--user-input` | Relay supported native question forms as identified input requests. |
+| `--no-bypass-permissions` | Also relay native operation approvals through Allow once / Deny choices. |
+| `--opencode-automations` / `--no-opencode-automations` | Override native scheduling and automation tracking for this launch. By default the proxy follows OpenCode's configuration, which enables automations unless configured otherwise. |
+
+Other proxy passthrough arguments are rejected at startup. OpenCode applies its native tool rules for the selected project. `ready.permissions.bypass` is false for this backend. When approval relay is disabled, the proxy declines requests that need a client decision. With relay enabled, only an explicit Allow once can approve an operation. Decline, expiry, cancellation, and disconnect never grant access. Supported forms include string choices, multiple selections, and text where offered. The existing answer command sends selected choices or text separately.
+
+`ready.agent` is `opencode`. The proxy states the native session ID before processing client input. Each submission gets an immediate acknowledgement. The proxy binds a turn when OpenCode delivers the matching inbox item. `turn_end.basis` is `opencode:completed`, `opencode:cancelled`, or `opencode:failed` for a native execution ending, or `opencode:inbox_boundary` when the next queued item starts a distinct turn within the same execution. Failures include the native reason when available. Assistant text streams in chunks. Tools are reported as `tool_use` and `tool_result`.
+
+Child executions appear as `agent` tasks. When a child result wakes an idle parent, the proxy emits an unowned turn with `caused_by` referencing the child task. User submissions wait during the child-to-parent handoff. Linux orphan process tracking covers detached local processes. The proxy ends the session with explicit errors if the event stream disconnects. [OpenCode native server API](https://opencode.ai/docs/build/api)
+
+When the OpenCode configuration allows automation tracking, `ready.capabilities.automation_jobs` is true. An automation prompt waiting for delivery appears as background work. When delivery wakes an idle root session, the follow-up is an unowned turn whose `caused_by` references the automation task. A delivery during an active turn joins that turn.
+
+Shell and code automations owned by the root session or its descendants appear as background tasks. OpenCode exposes one running flag and the latest result per automation definition. Concurrent runs of one definition share a count, and a run observed only after completion produces a start/end pair from its latest checkpoint. Idle schedules do not hold the session busy. OpenCode controls scheduling and authorizations for the selected data directory. The proxy declines unattended approval requests through its once-only bridge. [OpenCode automation API](https://opencode.ai/docs/build/api#experimental)
 
 ## The shape of one turn
 

@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import os
 import select
-import selectors
-import signal
 import subprocess
 from importlib import metadata
 from typing import IO, Optional, Sequence
@@ -31,6 +29,7 @@ from agentproxy import inner_codex, log, orphans
 from agentproxy.app_server import AppServerError, AppServerPeer
 from agentproxy.codex_proxy import CodexProxy
 from agentproxy.codex_session import CodexSession
+from agentproxy.io_loop import run_backend_events
 from agentproxy.orphans import OrphanReaper
 from agentproxy.protocol import Emitter
 from agentproxy.submit_queue import SubmitQueue
@@ -45,7 +44,6 @@ STARTUP_TIMEOUT_S = float(os.environ.get("AGENTPROXY_CODEX_STARTUP_S", "60"))
 CODEX_BIN = os.environ.get("AGENTPROXY_CODEX_BIN", "codex")
 # Grace between SIGTERM and SIGKILL for the app-server, as for the inner claude.
 CLOSE_GRACE_S = 2.0
-SELECT_TIMEOUT_S = 0.2
 
 _ABORT_REASONS = {
     "server_eof": "codex app-server exited",
@@ -165,7 +163,7 @@ def serve_codex(
 
     outcome = "crashed"
     try:
-        outcome = _run(proxy, peer, stdin, server_out)
+        outcome = run_backend_events(proxy, peer, stdin, server_out)
     except Exception as failure:  # noqa: BLE001 — reported, then re-raised
         proxy.fail(f"proxy failed: {failure}")
         raise
@@ -205,70 +203,3 @@ def _open_thread(peer: AppServerPeer, plan: inner_codex.CodexPlan, read, cwd: st
     if not isinstance(thread_id, str):
         raise AppServerError(f"{plan.open_method} returned no thread id")
     return thread_id
-
-
-def _run(proxy: CodexProxy, peer: AppServerPeer, stdin: IO[bytes], server_out: int) -> str:
-    """The loop: stdin, the app-server's stdout and the signal pipe, one thread.
-
-    Returns why it stopped: `stop` (client gone, nothing owed), `stdin_eof`,
-    `server_eof`, `signal` or `failed`. Stdin is read raw and split here,
-    for `io_loop`'s reason: a buffered reader can hold a line `select`
-    cannot see.
-    """
-    sel = selectors.DefaultSelector()
-    sel.register(stdin, selectors.EVENT_READ, "stdin")
-    sel.register(server_out, selectors.EVENT_READ, "server")
-    sig_r, sig_w = os.pipe()
-    os.set_blocking(sig_r, False)
-    os.set_blocking(sig_w, False)
-    sel.register(sig_r, selectors.EVENT_READ, "signal")
-
-    def on_signal(_signo, _frame):
-        try:
-            os.write(sig_w, b"\x00")
-        except OSError:
-            pass
-
-    previous = {}
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            previous[sig] = signal.signal(sig, on_signal)
-        except (ValueError, OSError):
-            pass
-
-    stdin_buffer = b""
-    stdin_open = True
-    try:
-        while True:
-            for key, _ in sel.select(SELECT_TIMEOUT_S):
-                if key.data == "signal":
-                    return "signal"
-                if key.data == "server":
-                    data = os.read(server_out, 65536)
-                    if not data:
-                        return "server_eof"
-                    proxy.on_messages(peer.feed(data))
-                elif key.data == "stdin":
-                    data = os.read(stdin.fileno(), 65536)
-                    if not data:
-                        sel.unregister(stdin)
-                        stdin_open = False
-                        proxy.on_stdin_eof()
-                        continue
-                    *lines, stdin_buffer = (stdin_buffer + data).split(b"\n")
-                    for raw in lines:
-                        text = raw.strip().decode("utf-8", errors="replace")
-                        if text:
-                            log.log_text("stdin.in", text)
-                            proxy.on_stdin_line(text)
-            proxy.on_tick()
-            if proxy.failed:
-                return "failed"
-            if not stdin_open and proxy.should_stop():
-                return "stop"
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-        sel.close()
-        os.close(sig_r)
-        os.close(sig_w)

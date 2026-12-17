@@ -90,7 +90,7 @@ def end_of_turn_is_typed(messages: list[dict]) -> None:
         basis = message["basis"]
         assert message["turn"]["kind"] in TURN_KINDS, message
         assert basis == "error" or basis.startswith(
-            ("marker:", "fallback:", "cancel:", "codex:")
+            ("marker:", "fallback:", "cancel:", "codex:", "opencode:")
         ), message
         assert message["outcome"] in {"success", "error", "cancelled"}, message
         if message["outcome"] == "cancelled":
@@ -99,6 +99,7 @@ def end_of_turn_is_typed(messages: list[dict]) -> None:
                 "cancel:restored",
                 "cancel:withdrawn",
                 "codex:interrupted",
+                "opencode:cancelled",
             }, message
         else:
             assert not basis.startswith("cancel:") and basis != "marker:interrupted", message

@@ -1,10 +1,9 @@
 # agent-proxy
 
-A stdio wrapper around an interactive `claude` TUI that **states** turn
-boundaries instead of leaving clients to infer them. With `--agent codex` it
-wraps `codex app-server` instead, behind the same protocol. It replaces claudejson, an
-earlier unpublished wrapper, inheriting its pty and transcript machinery and
-replacing its turn accounting.
+A stdio proxy that reports turn boundaries and outstanding work for coding
+agents. It drives Claude through its interactive terminal, Codex through
+`codex app-server`, and OpenCode through its native server. All three use
+the same client protocol.
 
 [API.md](https://github.com/ThinkerYzu/agent-proxy/blob/master/API.md) is the wire contract — every command, every message, and what
 a client may assume about the order. Read it first if you are writing a client.
@@ -21,6 +20,10 @@ module docstrings for the reasoning — `turn_tracker.py` on what moves a turn,
 lookup. v0.3.1 added structured questions and client permission approvals
 and was the first PyPI release as `thinkeryzu-agent-proxy`. The earlier v0.3.0
 release was withdrawn. See the [release notes](RELEASE-NOTES.md).
+
+The source branch includes [OpenCode support](#run-opencode), with native
+provider selection, subagent tracking, automation jobs, questions, and
+permission approvals.
 
 ```bash
 echo '{"type":"submit","text":"Reply with exactly: PONG"}' | agent-proxy
@@ -58,8 +61,8 @@ Both clients have migrated — [r2d2box](https://github.com/ThinkerYzu/r2d2box),
 which [agent-desktop-env](https://github.com/ThinkerYzu/agent-desktop-env)
 mounts, and a second client that is not public — so claudejson is retired.
 
-v0.3.1 adds structured agent questions for both backends.
-Use `agent-proxy --user-input` (or add `--agent codex`) with a client that
+v0.3.1 added structured agent questions for Claude and Codex. The OpenCode
+backend also supports structured questions. Use `agent-proxy --user-input` with a client that
 supports the new `input_request` / `answer` exchange. Questions expire after
 24 hours by default; configure seconds with `AGENTPROXY_INPUT_TIMEOUT_S`.
 Claude input support requires Claude Code >= 2.1.316. See
@@ -110,6 +113,30 @@ pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.2'
 [RELEASING.md](https://github.com/ThinkerYzu/agent-proxy/blob/master/RELEASING.md)
 covers Trusted Publisher setup, validation, publication and withdrawal.
 
+### Run OpenCode
+
+In a source checkout with OpenCode support, use OpenCode 2.6.1 or later:
+
+```sh
+agent-proxy --agent opencode --no-bypass-permissions
+```
+
+OpenCode uses your configured providers, credentials, and billing, which may
+include per-token charges. Add `--model provider/model` to select a specific
+configured model. [Provider setup](https://opencode.ai/docs/providers/)
+
+For a loopback-only launch with Ollama on its default endpoint:
+
+```sh
+agent-proxy --agent opencode --opencode-local-only --model llama3.1:8b
+```
+
+Set `AGENTPROXY_OPENCODE_LOCAL_URL` for another loopback endpoint or
+`AGENTPROXY_OPENCODE_BIN` when the OpenCode binary is outside `PATH`.
+OpenCode automations are enabled by default where native settings permit them.
+Pass `--no-opencode-automations` to disable automations for one launch.
+[OpenCode wire contract](API.md#the-opencode-agent)
+
 ## Commands
 
 | What you want | Command |
@@ -117,7 +144,7 @@ covers Trusted Publisher setup, validation, publication and withdrawal.
 | a prompt answered | `{"type": "submit", "text": "…"}` on stdin |
 | answer an agent question (with `--user-input`) | `{"type":"answer","request":"i-1","answers":{"q-1":{"choices":["o-2"]}}}` on stdin |
 | authoritative state, any time | `{"type": "status"}` on stdin |
-| a turn taken back — dropped if still queued, interrupted with `Esc` if running | `{"type": "cancel", "turn": "t-6"}` on stdin; the turn ends `outcome: "cancelled"` once the inner is seen to stop |
+| cancel a queued or running turn | `{"type": "cancel", "turn": "t-6"}` on stdin. The proxy reports `outcome: "cancelled"` after observing cancellation. |
 | to know which `ack` is yours | add a `"ref"` of your own to a command — it comes back on the answer |
 | the tracker against a recorded session, no `claude` | `python3 -m agentproxy.replay tests/fixtures/synthetic-session.jsonl --assert-drained` |
 
@@ -149,6 +176,8 @@ tied to the background command whose completion woke it.
 | `src/agentproxy/codex_session.py` | codex notifications as turns and tasks, no I/O |
 | `src/agentproxy/app_server.py` | JSON-RPC with the app-server: ids, responses, server requests |
 | `src/agentproxy/inner_codex.py` | codex arguments mapped or refused, the environment, which thread to open |
+| `src/agentproxy/opencode_cli.py`, `opencode_api.py` | private OpenCode server startup, session selection, HTTP requests, and event streaming |
+| `src/agentproxy/opencode_proxy.py`, `opencode_input.py`, `opencode_automation.py` | native turns, child sessions, question and approval replies, and automation tracking |
 | `src/agentproxy/proxy.py` | the wiring — every decision, no process IO |
 | `src/agentproxy/cli.py` | the process boundary — pty, transcript, stdout, signals |
 | `src/agentproxy/liveness.py` | idle or active, settled, and the two dialogs that block input |
@@ -173,23 +202,21 @@ pip install -e ".[dev]"
 pytest -q
 ```
 
-396 tests, none of which needs a `claude` or `codex` binary (one of them
-proves the subreaper mechanism on the real kernel, in a subprocess; the codex
-ones run against `tests/fake_app_server.py`). Ten more do — seven against
-`claude`, three against `codex` — and are opt-in twice over: a marker alone
-deselects nothing on a bare `pytest`, and these spend real quota:
+The offline suite runs without any agent binary. Live tests require
+`AGENTPROXY_RUN_LIVE=1` and the selected agent. Claude and Codex tests use
+authenticated sessions. The OpenCode tests launch a real server with a
+scripted loopback model endpoint.
 
 ```bash
-AGENTPROXY_RUN_LIVE=1 pytest -q -m live                               # both
+AGENTPROXY_RUN_LIVE=1 pytest -q -m live
 AGENTPROXY_RUN_LIVE=1 pytest -q -m live tests/live/test_live_session.py  # claude
 AGENTPROXY_RUN_LIVE=1 pytest -q -m live tests/live/test_live_codex.py    # codex
+AGENTPROXY_RUN_LIVE=1 pytest -q -m live tests/live/test_live_opencode.py # OpenCode
 ```
 
-The codex tests are skipped when there is no `codex` on the path, and need it
-signed in with ChatGPT. Worth running when either binary changes version:
-they are the only tests that read what the installed binary actually writes
-— `claude`'s transcript entries, `codex app-server`'s messages, whose protocol
-codex marks experimental — rather than the shapes the fixtures model.
+Codex live tests require a ChatGPT sign-in. Set `AGENTPROXY_OPENCODE_BIN` if
+OpenCode is outside `PATH`. Rerun the corresponding live tests after an agent
+upgrade to check its actual transcript entries or protocol events.
 
 ## Fixtures
 

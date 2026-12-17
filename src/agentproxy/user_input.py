@@ -34,7 +34,9 @@ def normalise_questions(raw: object, agent: str) -> tuple[list[dict], list[str]]
             raise ValueError("input question needs non-empty text")
         if not isinstance(q.get("header", ""), str) or any(
             not isinstance(q.get(field, False), bool)
-            for field in (("multiSelect",) if agent == "claude" else ("isOther", "isSecret"))
+            for field in (("multiSelect",) if agent == "claude" else
+                          ("multiSelect", "isOther", "isSecret") if agent == "opencode" else
+                          ("isOther", "isSecret"))
         ):
             raise ValueError("input question has invalid header or selection flags")
         native_id = q["question"] if agent == "claude" else q.get("id")
@@ -60,7 +62,7 @@ def normalise_questions(raw: object, agent: str) -> tuple[list[dict], list[str]]
             options.append({"id": f"o-{j}", "label": label, "description": description})
         questions.append({
             "id": f"q-{i}", "header": str(q.get("header", "")), "question": q["question"],
-            "options": options, "multi_select": bool(q.get("multiSelect", False)) if agent == "claude" else False,
+            "options": options, "multi_select": bool(q.get("multiSelect", False)) if agent in ("claude", "opencode") else False,
             "allow_text": True if agent == "claude" else bool(q.get("isOther", False)) or not options,
             "secret": bool(q.get("isSecret", False)),
         })
