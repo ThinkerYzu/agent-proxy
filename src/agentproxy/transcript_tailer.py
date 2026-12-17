@@ -3,8 +3,9 @@
 Why this exists: the TUI parser sees the compact rendered form of every
 tool call (e.g. `Called some-server (ctrl+o to expand)`) and never the underlying
 tool name, structured args, or full result. The inner `claude` writes the
-full ground truth as JSONL to `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`
-as the session progresses. Tailing that file gives the wrapper the real
+full ground truth as JSONL under `$CLAUDE_CONFIG_DIR/projects` (default
+`~/.claude/projects`) at `<encoded-cwd>/<session-id>.jsonl` as the session
+progresses. Tailing that file gives the wrapper the real
 tool_use / tool_result / text content with proper IDs already assigned.
 
 Discovery: at wrapper-spawn time we snapshot the existing `*.jsonl` files
@@ -36,7 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 
-PROJECTS_ROOT = Path.home() / ".claude" / "projects"
+PROJECTS_ROOT = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")) / "projects"
 
 # Transcript entry types the proxy has no use for — the tailer
 # silently drops them. (Listed explicitly rather than allow-listed so a
