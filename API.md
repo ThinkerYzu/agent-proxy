@@ -403,8 +403,8 @@ selects a native permission option.
 
 ## User input
 
-Claude and Codex support questions as of v0.3.1. OpenCode support is available
-in the source branch. Launch with `--user-input` to relay structured questions:
+Claude and Codex support questions as of v0.3.1. OpenCode supports questions
+as of v0.3.3. Launch with `--user-input` to relay structured questions:
 
 ```bash
 AGENTPROXY_INPUT_TIMEOUT_S=3600 agent-proxy --user-input

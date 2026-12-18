@@ -60,14 +60,16 @@ GitHub release job from running.
 
 ## Prepare a release
 
-1. Run all 20 native tests with Claude and Codex installed and Codex signed in
-   with ChatGPT. They spend quota and take several minutes:
+1. Run all native tests with Claude, Codex and OpenCode installed. Claude and
+   Codex require authenticated sessions and spend quota. The OpenCode tests use
+   a scripted model endpoint on loopback. Set `AGENTPROXY_OPENCODE_BIN` if the
+   OpenCode binary is outside `PATH`.
 
    ```bash
    AGENTPROXY_RUN_LIVE=1 pytest -m live
    ```
 
-   Check for 20 passes without skips and record installed backend versions.
+   Check for 33 passes without skips and record all three backend versions.
    CI cannot perform these checks because it has no native agent binaries.
 2. Choose a version, update `pyproject.toml` and
    `src/agentproxy/__init__.py`, and write `RELEASE-NOTES.md`.
@@ -129,11 +131,11 @@ pip install thinkeryzu-agent-proxy
 ```
 
 Use `thinkeryzu-agent-proxy==<VERSION>` instead of `thinkeryzu-agent-proxy` to pin a release.
-Claude/Codex are separately installed binaries; pip/uv cannot install or sign
-in to them. GitHub tags remain an alternative:
+Install Claude, Codex or OpenCode separately and configure authentication for
+the backend you use. GitHub tags remain an alternative.
 
 ```bash
-pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.2'
+pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.3'
 ```
 
 ## Cancelling or withdrawing

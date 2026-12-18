@@ -16,14 +16,12 @@ module docstrings for the reasoning — `turn_tracker.py` on what moves a turn,
 
 ## Status
 
-**v0.3.2** honors `CLAUDE_CONFIG_DIR` for Claude transcript reads and session
+**v0.3.3** adds [OpenCode support](#run-opencode), with native provider selection,
+subagent tracking, automation jobs, questions, and permission approvals.
+v0.3.2 added `CLAUDE_CONFIG_DIR` support for Claude transcript reads and session
 lookup. v0.3.1 added structured questions and client permission approvals
 and was the first PyPI release as `thinkeryzu-agent-proxy`. The earlier v0.3.0
 release was withdrawn. See the [release notes](RELEASE-NOTES.md).
-
-The source branch includes [OpenCode support](#run-opencode), with native
-provider selection, subagent tracking, automation jobs, questions, and
-permission approvals.
 
 ```bash
 echo '{"type":"submit","text":"Reply with exactly: PONG"}' | agent-proxy
@@ -98,7 +96,7 @@ uvx --from thinkeryzu-agent-proxy agent-proxy --help
 
 For a project environment, use `uv pip install thinkeryzu-agent-proxy` or
 `pip install thinkeryzu-agent-proxy`. Pin with
-`thinkeryzu-agent-proxy==0.3.2` when needed. Claude/Codex must be installed and
+`thinkeryzu-agent-proxy==0.3.3` when needed. Claude/Codex must be installed and
 authenticated separately.
 
 Older GitHub tags used distribution metadata named `agent-proxy`; update
@@ -107,7 +105,7 @@ and the command name are unchanged. GitHub also provides a wheel, source
 archive and installable tag:
 
 ```bash
-pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.2'
+pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.3'
 ```
 
 [RELEASING.md](https://github.com/ThinkerYzu/agent-proxy/blob/master/RELEASING.md)
@@ -115,7 +113,7 @@ covers Trusted Publisher setup, validation, publication and withdrawal.
 
 ### Run OpenCode
 
-In a source checkout with OpenCode support, use OpenCode 2.6.1 or later:
+Install OpenCode 2.6.1 or later and run:
 
 ```sh
 agent-proxy --agent opencode --no-bypass-permissions
