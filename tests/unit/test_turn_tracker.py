@@ -378,6 +378,22 @@ def test_a_prompt_the_tui_wrapped_as_pasted_content_still_binds(tracker):
     assert tracker.running_turn is turn
 
 
+def test_a_multi_line_prompt_recorded_with_soft_newline_backslashes_binds(tracker):
+    """`claude` 2.1.353 keeps the backslash of each soft newline the proxy
+    typed. Without removing it, every multi-line prompt ran as unowned and
+    the client's turn ended by fallback with no text."""
+    turn, _ = tracker.submit("Read the warm-up.\nNever investigate.\n{\"a\": 1}")
+    tracker.mark_typed(turn)
+    events = tracker.on_entry(
+        user_text(
+            '\n\n<pasted_content id="ad38">\nRead the warm-up.\\\nNever investigate.\\\n'
+            '{"a": 1}\n</pasted_content id="ad38">\n'
+        )
+    )
+    assert types_of(events) == ["turn_start"]
+    assert events[0]["turn"] == {"id": turn.id, "kind": KIND_USER}
+
+
 # ----------------------------------------------------------------------
 # Cancellation — the interruption marker, and cancel by state
 # ----------------------------------------------------------------------

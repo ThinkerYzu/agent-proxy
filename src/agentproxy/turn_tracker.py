@@ -132,6 +132,12 @@ _STOP_RE = re.compile(r"[Ss]uccessfully stopped task:?\s+([A-Za-z0-9_-]+)")
 # Left in, no prompt matches its entry and every turn runs as unowned.
 _PASTED_CONTENT_RE = re.compile(r"</?pasted_content\b[^>]*>")
 
+# Claude 2.1.353 keeps the soft-newline backslash the proxy types before each
+# embedded line break (see input_encoder.SOFT_NEWLINE) in the recorded paste:
+#     line one\\\nline two
+# Left in, no multi-line prompt matches its entry.
+_SOFT_NEWLINE_RE = re.compile(r"\\+\n")
+
 
 class CancelError(Exception):
     """A `cancel` the tracker will not act on; the message is the reason."""
@@ -991,11 +997,15 @@ def _normalise(text: str) -> str:
       inside `<pasted_content id="…">…</pasted_content id="…">` tags, and a
       paste is how every prompt goes in. The tags are removed; the text
       between them is the prompt.
+    - **Soft-newline backslashes.** From 2.1.353 the paste keeps the
+      backslash typed before each line break. Backslashes directly before a
+      newline are removed.
 
     Both sides go through this, so stripping is symmetric: a backslash the TUI
     keeps is stripped from the transcript entry too, and the two still match.
     """
     text = _PASTED_CONTENT_RE.sub(" ", text)
+    text = _SOFT_NEWLINE_RE.sub("\n", text)
     return " ".join(text.split()).rstrip("\\")
 
 
