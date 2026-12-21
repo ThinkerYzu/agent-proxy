@@ -294,7 +294,9 @@ def serve(
         # turn may be in flight, and the inner appends "/exit" to the pending
         # user message when it writes the transcript — corrupting the session
         # a client may later resume. SIGTERM alone is enough there.
-        driver.close(send_exit=(outcome == "stop"))
+        # A prompt that never bound may still be in the composer, so the same
+        # holds after an unmatched turn even on a clean stop.
+        driver.close(send_exit=(outcome == "stop" and not proxy.prompt_lost))
         if bridge is not None:
             bridge.close()
         stdout.flush()

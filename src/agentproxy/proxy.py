@@ -117,6 +117,9 @@ class Proxy:
         self._composer_dirty: Optional[str] = None
         self._clear_sent_at: Optional[float] = None
         self._clear_attempts = 0
+        # A prompt that never bound may still sit in the composer; typing
+        # "/exit" behind it at shutdown would submit both as one message.
+        self.prompt_lost = False
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -521,6 +524,7 @@ class Proxy:
             f"{typed.id} was typed but never seen in the transcript; "
             f"ended on {BASIS_UNMATCHED}",
         )
+        self.prompt_lost = True
         self._emit(self._tracker.end_typed_turn(BASIS_UNMATCHED))
 
     def should_stop(self) -> bool:

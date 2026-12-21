@@ -206,6 +206,18 @@ def run(
             # Not on the main thread / unsupported platform — skip.
             pass
 
+    def _pending_out() -> int:
+        """Bytes written to the pty but not yet accepted by it (see OutboundBuffer).
+
+        Test drivers without a buffer write everything at once.
+        """
+        return int(getattr(driver, "pending_output", 0))
+
+    def _flush_out() -> None:
+        flush = getattr(driver, "flush", None)
+        if flush is not None:
+            flush()
+
     def _send(msg: dict) -> None:
         if on_user_message is not None and on_user_message(msg) is False:
             log.log_text("parser", "send vetoed; message dropped")
@@ -234,6 +246,10 @@ def run(
             return
         now = time.monotonic()
         if now < float(confirm["next_at"]):
+            return
+        # The paste is still going out: a CR now would become a newline in it.
+        if _pending_out():
+            confirm["next_at"] = now + resubmit_interval
             return
         # Only re-send once the inner has gone quiet (no pty output) for
         # resubmit_quiescence_s. This is ground-truth "inner is not busy",
@@ -288,6 +304,8 @@ def run(
                 time.monotonic() - activity["last_pty"]
             ) < send_quiescence_s:
                 return
+            if _pending_out():
+                return
             _send(pending_messages.pop(0))
             # After a send the screen will go non-idle on the next frame;
             # stop draining now and let the next loop iteration re-check.
@@ -295,6 +313,13 @@ def run(
 
     def _drain_deferred() -> None:
         now = time.monotonic()
+        # The submit CR follows the whole paste, SUBMIT_DELAY after its last
+        # byte went out; sent earlier it lands inside the paste as a newline.
+        if _pending_out():
+            return
+        drained_at = float(getattr(driver, "output_drained_at", 0.0))
+        if deferred_writes and now < drained_at + SUBMIT_DELAY:
+            return
         # Stable iteration: pop ready items in-place.
         i = 0
         while i < len(deferred_writes):
@@ -330,7 +355,7 @@ def run(
         # queued: messages waiting for is_idle, a submit CR still waiting
         # on its SUBMIT_DELAY, or a submit not yet confirmed landed.
         # Otherwise we could drop an unsent message on shutdown.
-        if pending_messages or deferred_writes or confirm["pending"]:
+        if pending_messages or deferred_writes or confirm["pending"] or _pending_out():
             return False
         return stop_when is not None and stop_when()
 
@@ -350,6 +375,7 @@ def run(
 
             if on_iteration is not None:
                 on_iteration()
+            _flush_out()
             _maybe_drain_pending()
             _drain_deferred()
             _drain_confirm()
@@ -367,6 +393,9 @@ def run(
             # Likewise wake in time for a due submit re-send.
             if confirm["pending"]:
                 timeout = max(0.0, min(timeout, float(confirm["next_at"]) - time.monotonic()))
+            # Keep feeding a paste the pty could not take in one write.
+            if _pending_out():
+                timeout = min(timeout, 0.01)
 
             events = sel.select(timeout=timeout)
             for key, _ in events:
