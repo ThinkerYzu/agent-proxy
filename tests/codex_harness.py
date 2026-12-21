@@ -4,9 +4,8 @@ The codex counterpart of `harness.py`: a real `CodexProxy`, `CodexSession`,
 `TurnTracker`, `SubmitQueue`, `Emitter` and `AppServerPeer`, with the
 subprocess taken out and a fake clock in. Each `tick` lets the fake server
 move on one step, hands the proxy whatever it said, and runs the proxy's own
-tick. No subreaper: the orphan count is the kernel's and is tested apart
-(Phase 4), and setting the flag in the test process would adopt every other
-test's orphans.
+tick. No subreaper: setting the flag in the test process would adopt every
+other test's orphans. A test about orphans passes a scripted `ProcessTree`.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from agentproxy.protocol import Emitter
 from agentproxy.submit_queue import SubmitQueue
 from agentproxy.turn_tracker import TurnTracker
 from tests.fake_app_server import FakeAppServer
+from tests.harness import ProcessTree
 
 TICK_S = 0.05
 
@@ -28,7 +28,7 @@ TICK_S = 0.05
 class CodexSessionUnderTest:
     """One proxied codex session, driven a tick at a time."""
 
-    def __init__(self, stall_after_s: float = 1800.0, unmatched_after_s: float = 60.0, *, user_input=False, input_timeout_s=86400, bypass_permissions=True) -> None:
+    def __init__(self, stall_after_s: float = 1800.0, unmatched_after_s: float = 60.0, *, user_input=False, input_timeout_s=86400, bypass_permissions=True, tree: ProcessTree | None = None) -> None:
         from agentproxy.user_input import InputRequests
         self.server = FakeAppServer()
         self.out = io.StringIO()
@@ -39,13 +39,19 @@ class CodexSessionUnderTest:
         self.peer.request("thread/start", {"cwd": "/w", "approvalPolicy": "never"})
         (opened,) = [m for m in self.peer.feed(self.server.take_output()) if hasattr(m, "result")]
         thread_id = opened.result["thread"]["id"]
-        self.emitter = Emitter(self.tracker, out=self.out)
+        reaper = tree.reaper() if tree is not None else None
+        self.emitter = Emitter(
+            self.tracker,
+            out=self.out,
+            extra_counts=(lambda: {"orphan": reaper.count()}) if reaper else None,
+        )
         self.proxy = CodexProxy(
             tracker=self.tracker,
             emitter=self.emitter,
             queue=SubmitQueue(),
             session=CodexSession(self.tracker, thread_id),
             peer=self.peer,
+            reaper=reaper,
             clock=lambda: self.now,
             stall_after_s=stall_after_s,
             unmatched_after_s=unmatched_after_s,

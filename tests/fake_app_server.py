@@ -15,6 +15,12 @@ What a turn does is chosen by its prompt, a space-separated list of steps:
     approve         ask for approval, then reply with the decision received
     spawn           a subagent that answers on the next tick
     fail            end the turn `failed`
+    syserr <how>    fail the thread in the order codex 0.179.0 did: status
+                    `systemError`, `error`, `turn/completed`. `how` is
+                    `full`, `silent` (the status alone), `late` (the rest a
+                    tick later), `noerror` (no `error` notification) or
+                    `exit` (the status, then the server dies)
+    retry           an `error` codex will retry by itself
     wake            after this turn ends, start one nobody asked for
 
 Time is ticks: `tick()` advances one. In-process, the test harness ticks it;
@@ -234,11 +240,39 @@ class FakeAppServer:
             self._subagent(turn_id)
         elif step == "fail":
             self._end_turn("failed", error={"message": "fake failure"})
+        elif step == "syserr":
+            self._system_error(turn_id, self._steps_left.pop(0) if self._steps_left else "full")
+        elif step == "retry":
+            self._say_error(turn_id, "Reconnecting... 1/5", will_retry=True)
+            self._later(1, self._next_step)
         elif step == "wake":
             self._wake_after = True
             self._later(1, self._next_step)
         else:
             self._later(1, self._next_step)
+
+    def _say_error(self, turn_id: str, message: str, will_retry: bool = False) -> None:
+        self._say("error", threadId=self.thread_id, turnId=turn_id, willRetry=will_retry,
+                  error={"message": message, "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
+
+    def _system_error(self, turn_id: str, how: str) -> None:
+        reason = "fake spend cap reached"
+        self._say("thread/status/changed", threadId=self.thread_id, status={"type": "systemError"})
+        self._steps_left = []
+
+        def explain() -> None:
+            if how != "noerror":
+                self._say_error(turn_id, reason)
+            self._active = None
+            self._say("turn/completed", threadId=self.thread_id,
+                      turn={"id": turn_id, "status": "failed", "error": {"message": reason}, "items": [], "durationMs": 100})
+
+        if how == "exit":
+            self.exiting = True
+        elif how == "late":
+            self._later(1, explain)
+        elif how != "silent":
+            explain()
 
     def _command(self, item_id: str, status: str, **extra) -> dict:
         return {"type": "commandExecution", "id": item_id, "command": "/bin/bash -lc 'sleep 1'",
@@ -271,6 +305,7 @@ class FakeAppServer:
         self._later(1, answer)
 
     _wake_after = False
+    exiting = False
 
     def _end_turn(self, status: str, error: Optional[dict] = None) -> None:
         turn_id = self._active
@@ -312,6 +347,8 @@ def main() -> int:
         out = server.take_output()
         if out:
             os.write(sys.stdout.fileno(), out)
+        if server.exiting:
+            return 1
 
 
 if __name__ == "__main__":

@@ -19,6 +19,11 @@ Three codex behaviours shape the mapping (SPEC finding 10, DESIGN Decision 10):
   open when its turn ends becomes a `shell` task, ended by the late
   `item/completed` codex sends when it finishes.
 
+Codex reports a fatal error in three steps, milliseconds apart: the thread's
+status becomes `systemError`, then an `error` notification says why, then
+`turn/completed` ends the turn as `failed` (seen on 0.179.0). The first step
+is held until the reason arrives, so the session failure can carry it.
+
 Notifications about any other thread, a subagent's own turns and items
 among them, are not this session's turns and produce nothing.
 """
@@ -44,6 +49,8 @@ BASIS_COMPLETED = "codex:completed"
 BASIS_INTERRUPTED = "codex:interrupted"
 BASIS_FAILED = "codex:failed"
 BASIS_ERROR = "error"
+
+SYSTEM_ERROR = "codex reported a system error on the thread"
 
 # Items that are the conversation rather than the agent acting: reported as
 # `text` and `thinking`, or (the prompt itself) not at all. Every other item
@@ -74,13 +81,23 @@ class CodexSession:
     `turn/start` is answered, and `on_notification` for everything the
     server says. Both return protocol events in emission order. `failure`
     becomes a reason string when the thread reports it can no longer run,
-    which the caller turns into a session failure.
+    which the caller turns into a session failure. While
+    `awaiting_error_reason` is true the thread has failed but codex has not
+    said why; the caller bounds that wait with `stop_awaiting_reason`.
     """
 
     def __init__(self, tracker: TurnTracker, thread_id: str) -> None:
         self._tracker = tracker
         self.thread_id = thread_id
         self.failure: Optional[str] = None
+        self.awaiting_error_reason = False
+        # The codex turn now running, and the last `error` message about it.
+        # The message is dropped when a turn starts or ends, so it can never
+        # explain a later turn's failure.
+        self._current_turn: Optional[str] = None
+        self._error_message: Optional[str] = None
+        # Whether that message was the turn's last word, not a retry notice.
+        self._error_is_final = False
         # Codex turn id to the proxy turns bound to it: one, or two when a
         # user turn was folded into an unowned one.
         self._turns: dict[str, list[str]] = {}
@@ -172,14 +189,57 @@ class CodexSession:
             self._note_tokens(params)
         elif method == "thread/status/changed":
             if (params.get("status") or {}).get("type") == "systemError":
-                self.failure = "codex reported a system error on the thread"
+                self._on_system_error()
         elif method == "error":
-            error = params.get("error") or {}
-            log.log_text(
-                "codex",
-                f"error (will retry: {params.get('willRetry')}): {error.get('message')}",
-            )
+            self._on_error(params)
         return []
+
+    def stop_awaiting_reason(self) -> None:
+        """Fail now with whatever codex has said, if a system error is being held.
+
+        For the caller to use when the reason is overdue or can no longer
+        arrive. Does nothing when no system error is held.
+        """
+        if self.awaiting_error_reason:
+            self._fail_on_system_error()
+
+    def _on_system_error(self) -> None:
+        """The thread failed; hold the failure if codex may still say why.
+
+        With no turn running, no `error` is expected, so it fails at once.
+        """
+        if self._current_turn is None or self._error_is_final:
+            self._fail_on_system_error()
+        else:
+            self.awaiting_error_reason = True
+
+    def _on_error(self, params: dict) -> None:
+        """Keep the message if it is about the running turn; release a held failure.
+
+        A retry notice is kept but releases nothing, since the final error
+        follows it.
+        """
+        message = (params.get("error") or {}).get("message")
+        will_retry = params.get("willRetry") is True
+        log.log_text("codex", f"error (will retry: {params.get('willRetry')}): {message}")
+        if self._current_turn is None or params.get("turnId") != self._current_turn:
+            return
+        if isinstance(message, str) and message.strip():
+            self._error_message = message.strip()
+            self._error_is_final = not will_retry
+            if self.awaiting_error_reason and self._error_is_final:
+                self._fail_on_system_error()
+
+    def _fail_on_system_error(self) -> None:
+        self.awaiting_error_reason = False
+        self.failure = (
+            f"{SYSTEM_ERROR}: {self._error_message}" if self._error_message else SYSTEM_ERROR
+        )
+
+    def _set_current_turn(self, codex_id: Optional[str]) -> None:
+        self._current_turn = codex_id
+        self._error_message = None
+        self._error_is_final = False
 
     def _on_turn_started(self, turn: dict) -> list[dict]:
         """A turn began; open it as unowned unless it is one the proxy asked for.
@@ -189,7 +249,11 @@ class CodexSession:
         owed waits for the response to claim it.
         """
         codex_id = turn.get("id")
-        if not isinstance(codex_id, str) or codex_id in self._turns:
+        if not isinstance(codex_id, str):
+            return []
+        if codex_id != self._current_turn:
+            self._set_current_turn(codex_id)
+        if codex_id in self._turns:
             return []
         if self._tracker.typed_turn is not None:
             self._early_start = codex_id
@@ -203,9 +267,18 @@ class CodexSession:
         """End every proxy turn bound to this codex turn, on codex's own status.
 
         Commands still open become tasks first, so the `turn_end` that
-        follows already counts them.
+        follows already counts them. If a system error is held, the turn is
+        left open: the session failure about to follow closes it.
         """
         codex_id = turn.get("id")
+        if codex_id is not None and codex_id == self._current_turn:
+            if self.awaiting_error_reason:
+                message = (turn.get("error") or {}).get("message")
+                if isinstance(message, str) and message.strip():
+                    self._error_message = message.strip()
+                self._fail_on_system_error()
+                return []
+            self._set_current_turn(None)
         turn_ids = self._turns.get(codex_id) if isinstance(codex_id, str) else None
         if not turn_ids:
             log.log_text("codex", f"turn/completed for unknown codex turn {codex_id}")

@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from tests.codex_harness import CodexSessionUnderTest
+from tests.harness import ProcessTree
 from tests.requirements import invariants
 from tests.requirements.reference_client import ReferenceClient
 
@@ -79,6 +80,77 @@ def test_codex_a_failed_turn_carries_codex_s_reason(session):
     session.run_until_idle()
     (end,) = _of_type(session.messages(), "turn_end")
     assert (end["basis"], end["outcome"], end["error"]) == ("codex:failed", "error", "fake failure")
+
+
+@pytest.mark.parametrize(
+    "prompt, reason",
+    [
+        ("syserr full", ": fake spend cap reached"),
+        ("syserr late", ": fake spend cap reached"),
+        ("syserr noerror", ": fake spend cap reached"),
+        ("syserr silent", ""),
+        ("retry syserr silent", ": Reconnecting... 1/5"),
+    ],
+)
+def test_codex_a_system_error_fails_the_session_with_codex_s_reason(session, prompt, reason):
+    """The reason is on the `error` message; the turns it kills carry none."""
+    session.submit(prompt)
+    session.submit("reply never")
+    session.run_until_idle()
+    messages = session.messages()
+    (error,) = _of_type(messages, "error")
+    assert error["error"] == "codex reported a system error on the thread" + reason
+    ends = _of_type(messages, "turn_end")
+    assert [(e["basis"], e["outcome"], "error" in e) for e in ends] == [("error", "error", False)] * 2
+    assert messages.index(error) < messages.index(ends[0])
+    assert len(session.turn_starts_sent()) == 1
+    invariants.all_of_them(messages)
+
+
+@pytest.mark.parametrize("prompt", ["syserr full", "syserr silent"])
+def test_codex_an_orphan_abandoned_by_a_failed_session_is_not_adopted_again(prompt):
+    """The abandoned process is still the proxy's child, and the loop ticks once
+    more after a failure found while reading codex's messages (`full`)."""
+    tree = ProcessTree()
+    session = CodexSessionUnderTest(tree=tree)
+    tree.spawn(4242, "sleep 30")
+    session.tick()
+    session.submit(prompt)
+    session.run_until_idle()
+    session.tick(3)
+
+    assert tree.children == [4242]
+    messages = session.messages()
+    assert len(_of_type(messages, "orphan_start")) == 1
+    (end,) = _of_type(messages, "orphan_end")
+    assert end["status"] == "abandoned"
+    assert messages[-1] == end
+    invariants.all_of_them(messages)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        {"type": "submit", "text": "late", "ref": "r"},
+        {"type": "cancel", "turn": "t-1", "ref": "r"},
+        {"type": "status", "ref": "r"},
+        {"type": "nonsense", "ref": "r"},
+    ],
+    ids=lambda command: command["type"],
+)
+def test_codex_a_command_read_after_the_session_failed_is_ignored(session, command):
+    """The loop can read stdin once more before it sees the failure. An `ack`
+    then would promise a turn that nothing is left to end."""
+    session.submit("syserr full")
+    session.run_until_idle()
+    before = session.messages()
+    session.send(command)
+    session.tick()
+
+    assert session.messages() == before
+    assert not session.proxy.has_unfinished_work
+    assert len(session.turn_starts_sent()) == 1
+    invariants.all_of_them(before)
 
 
 def test_codex_a_queued_turn_cancelled_is_never_sent(session):

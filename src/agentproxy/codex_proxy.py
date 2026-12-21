@@ -37,6 +37,11 @@ from agentproxy.turn_tracker import (
 
 AGENT_CODEX = "codex"
 
+# How long a system error waits for the `error` notification that explains
+# it. Codex 0.179.0 sent both within 1 ms; this only bounds a codex that
+# never says why.
+SYSTEM_ERROR_REASON_WAIT_S = 1.0
+
 # `task_end.output` is a preview, as on the claude path.
 TASK_OUTPUT_MAX_CHARS = 256
 
@@ -92,6 +97,8 @@ class CodexProxy:
         self._turn_start_id: Optional[int] = None
         self._typed_at: Optional[float] = None
         self._last_heard = clock()
+        # When the session began holding a system error, waiting for its reason.
+        self._system_error_at: Optional[float] = None
         self._inputs = inputs
         self._bypass_permissions = bypass_permissions
         self._emitter.input_requests = inputs
@@ -131,6 +138,15 @@ class CodexProxy:
         if self._reaper is not None:
             self._emit([orphan_end_event(e) for e in self._reaper.shutdown(kill=self._kill_orphans)])
 
+    def held_failure(self) -> Optional[str]:
+        """The system error still waiting for its reason, or None.
+
+        For the caller to report when the loop ends during that wait: the
+        system error came first, and is why the session is over.
+        """
+        self._session.stop_awaiting_reason()
+        return self._session.failure
+
     @property
     def failed(self) -> bool:
         return self._failed
@@ -144,7 +160,15 @@ class CodexProxy:
     # ------------------------------------------------------------------
 
     def on_stdin_line(self, line: str) -> None:
-        """Handle one client command, answering it before codex hears anything."""
+        """Handle one client command, answering it before codex hears anything.
+
+        Ignores it once the session has failed: the loop can read stdin once
+        more after `on_messages` fails the session, and a prompt acknowledged
+        then would never get its `turn_end`.
+        """
+        if self._failed:
+            log.log_text("codex-proxy", "command ignored: the session has failed")
+            return
         command = parse_command(line)
         if isinstance(command, Rejection):
             self._reject(command.reason, command.ref)
@@ -230,6 +254,7 @@ class CodexProxy:
         """True when the next prompt may go to codex: nothing running, nothing in flight."""
         return (
             not self._failed
+            and not self._session.awaiting_error_reason
             and self._tracker.running_turn is None
             and self._tracker.typed_turn is None
             and self._turn_start_id is None
@@ -288,6 +313,8 @@ class CodexProxy:
             if self._session.failure is not None:
                 self.fail(self._session.failure)
                 return
+        if self._session.awaiting_error_reason and self._system_error_at is None:
+            self._system_error_at = self._clock()
         for request, arrived in list(self._early_inputs):
             if self._session.turn_ref_of(request.params.get("turnId")) is not None:
                 self._early_inputs.remove((request, arrived))
@@ -386,7 +413,14 @@ class CodexProxy:
     # ------------------------------------------------------------------
 
     def on_tick(self) -> None:
-        """One loop tick: orphans, the two fallbacks, and the next prompt."""
+        """One loop tick: orphans, an unexplained system error, the two fallbacks, the next prompt.
+
+        Does nothing once the session has failed: the loop still ticks once
+        after `on_messages` fails it, and polling then would adopt the orphans
+        `fail` has just reported abandoned, with no `orphan_end` to follow.
+        """
+        if self._failed:
+            return
         self._poll_orphans()
         if self._inputs is not None:
             try:
@@ -397,6 +431,14 @@ class CodexProxy:
                 self.fail(str(exc))
                 return
         now = self._clock()
+        if (
+            self._system_error_at is not None
+            and now - self._system_error_at >= SYSTEM_ERROR_REASON_WAIT_S
+        ):
+            self._session.stop_awaiting_reason()
+            if self._session.failure is not None:
+                self.fail(self._session.failure)
+                return
         running = self._tracker.running_turn
         typed = self._tracker.typed_turn
         blocked = running is not None and self._inputs is not None and self._inputs.blocks(running.id)

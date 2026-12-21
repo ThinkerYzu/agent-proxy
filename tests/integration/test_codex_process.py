@@ -57,6 +57,19 @@ def test_a_prompt_runs_end_to_end_and_the_stream_drains(codex_bin, tmp_path):
     assert not any(messages[-1]["outstanding"].values())
 
 
+@pytest.mark.parametrize("how, reason", [("full", ": fake spend cap reached"), ("silent", ""), ("exit", "")])
+def test_a_system_error_reaches_the_client_with_codex_s_reason(codex_bin, tmp_path, how, reason):
+    """`exit`: a server that dies during the wait is still reported as the system error."""
+    status, messages = run_proxy(
+        codex_bin, tmp_path, lines=[{"type": "submit", "text": f"syserr {how}"}]
+    )
+    assert status == 0
+    assert [m["type"] for m in messages] == ["ready", "ack", "turn_start", "error", "turn_end"]
+    assert messages[3]["error"] == "codex reported a system error on the thread" + reason
+    assert messages[4]["basis"] == "error"
+    assert not any(messages[-1]["outstanding"].values())
+
+
 def test_an_api_key_in_the_environment_never_reaches_codex(codex_bin, tmp_path):
     """The fake reports an API-key login if it can see a key, as real codex
     would bill one; the proxy starting normally means it saw none."""

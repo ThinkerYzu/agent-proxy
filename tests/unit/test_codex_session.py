@@ -13,6 +13,7 @@ from agentproxy.codex_session import (
     BASIS_COMPLETED,
     BASIS_FAILED,
     BASIS_INTERRUPTED,
+    SYSTEM_ERROR,
     CodexSession,
 )
 from agentproxy.turn_tracker import TurnTracker
@@ -50,6 +51,13 @@ def _turn_started(codex_id, thread=THREAD):
 
 def _turn_completed(codex_id, status="completed", thread=THREAD, **extra):
     return _note("turn/completed", thread, turn={"id": codex_id, "status": status, **extra})
+
+
+SYSTEM_ERROR_STATUS = _note("thread/status/changed", status={"type": "systemError"})
+
+
+def _error(message, codex_id, retry=False, thread=THREAD):
+    return _note("error", thread, turnId=codex_id, willRetry=retry, error={"message": message})
 
 
 def _item(phase, item, codex_id, thread=THREAD):
@@ -170,8 +178,54 @@ def test_another_thread_is_not_this_session(tracker, session):
 
 
 def test_a_system_error_on_the_thread_marks_the_session_failed(session):
-    _feed(session, _note("thread/status/changed", status={"type": "systemError"}))
-    assert session.failure is not None
+    _feed(session, SYSTEM_ERROR_STATUS)
+    assert session.failure == SYSTEM_ERROR
+
+
+def test_a_system_error_waits_for_the_error_that_explains_it(tracker, session):
+    """The order codex 0.179.0 sent for an account over its spend cap."""
+    _typed(tracker)
+    _started(session, "u1")
+    _feed(session, _turn_started("u1"), SYSTEM_ERROR_STATUS)
+    assert (session.failure, session.awaiting_error_reason) == (None, True)
+    _feed(session, _error("You hit your spend cap", "u1"))
+    assert session.failure == f"{SYSTEM_ERROR}: You hit your spend cap"
+    assert not session.awaiting_error_reason
+
+
+def test_an_error_sent_before_the_system_error_explains_it_at_once(session):
+    _feed(session, _turn_started("w1"), _error("boom", "w1"), SYSTEM_ERROR_STATUS)
+    assert session.failure == f"{SYSTEM_ERROR}: boom"
+
+
+def test_a_retry_notice_does_not_stand_in_for_the_final_error(session):
+    _feed(session, _turn_started("w1"), _error("Reconnecting", "w1", retry=True), SYSTEM_ERROR_STATUS)
+    assert session.failure is None
+    _feed(session, _error("stream lost", "w1"))
+    assert session.failure == f"{SYSTEM_ERROR}: stream lost"
+
+
+def test_an_unexplained_system_error_keeps_the_plain_text(session):
+    _feed(session, _turn_started("w1"), SYSTEM_ERROR_STATUS)
+    session.stop_awaiting_reason()
+    assert session.failure == SYSTEM_ERROR
+
+
+@pytest.mark.parametrize("next_turn", [(), (_turn_started("w2"),)])
+def test_an_earlier_turn_s_error_never_explains_a_later_failure(session, next_turn):
+    _feed(
+        session, _turn_started("w1"), _error("old news", "w1"), _turn_completed("w1"),
+        *next_turn, _error("older still", "w1"), SYSTEM_ERROR_STATUS,
+    )
+    session.stop_awaiting_reason()
+    assert session.failure == SYSTEM_ERROR
+
+
+def test_another_thread_s_error_does_not_explain_this_one(session):
+    _feed(session, _turn_started("w1"), SYSTEM_ERROR_STATUS, _error("subagent", "w1", thread="sub-th"))
+    assert session.failure is None
+    session.stop_awaiting_reason()
+    assert session.failure == SYSTEM_ERROR
 
 
 # ----------------------------------------------------------------------

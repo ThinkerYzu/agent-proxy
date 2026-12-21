@@ -659,6 +659,18 @@ agent next to each id.
 | `fallback:unmatched` | a prompt sent and never answered for `AGENTPROXY_FALLBACK_UNMATCHED_S` | `success` |
 | `error` | the session failed: the app-server exited, or reported a system error | `error` |
 
+When codex reports a system error, the session's `error` message is
+`codex reported a system error on the thread`, followed by `: ` and codex's
+own message if it gave one for the running turn:
+
+```json
+{"type": "error", "error": "codex reported a system error on the thread: You hit your spend cap set by the owner of your workspace. ..."}
+```
+
+The proxy waits up to one second for that message. The `turn_end` messages
+that follow have `basis: "error"` and no `error` field, so read the reason
+from the `error` message. Codex's wording can change; do not match on it.
+
 `fallback:idle` and `fallback:quiet` read a screen and a pty, so they never
 appear on this path. Cancelling an unowned turn is refused, as for claude.
 
@@ -798,6 +810,8 @@ queued behind it get a `turn_end` with `basis: "error"` and
 with `"exit_code": null`, and every adopted orphan process gets an
 `orphan_end` ([abandoned or killed](#orphaned-processes)). No counter is left
 above zero and no client is left waiting on an id that will never complete.
+A command sent once the session has failed may get no reply: the proxy is
+exiting, so a client should not wait for an `ack` after that `error`.
 
 Closing stdin is the clean shutdown. The proxy finishes the turn in flight,
 then exits. A background task or an orphan process still running does

@@ -173,7 +173,7 @@ def serve_codex(
 
     if outcome != "stop" or proxy.has_unfinished_work:
         log.log_text("proxy", f"loop ended: {outcome}")
-        proxy.fail(_ABORT_REASONS.get(outcome, outcome))
+        proxy.fail(proxy.held_failure() or _ABORT_REASONS.get(outcome, outcome))
     stdout.flush()
     return 0
 
