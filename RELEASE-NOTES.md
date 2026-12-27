@@ -1,30 +1,41 @@
-# agent-proxy v0.3.3
+# agent-proxy v0.3.4
 
-This release adds OpenCode as a third backend. Use `agent-proxy --agent opencode`
-with OpenCode 2.6.1 or later. The proxy starts a private OpenCode server on
-loopback and translates native session events into the agent-proxy protocol.
+This release fixes prompts that reached Claude Code cut off or were reported
+under the wrong turn, and improves how a failed Codex session is reported.
+Commands and message types are unchanged. Upgrade if you send prompts to
+Claude Code.
 
-- Submit, cancel, resume, and fork OpenCode sessions. The proxy reports child
-  executions as agent tasks and reports unowned turns when child results wake
-  an idle parent.
-- Relay native questions and one-time permission decisions through the
-  existing client input protocol.
-- Track automation work when OpenCode's configuration enables it.
-  `--no-opencode-automations` disables it for an individual launch.
-- Use OpenCode's configured model providers and billing by default.
-  `--opencode-local-only` selects a loopback model endpoint.
+## Claude
 
-Clients select the new backend with `--agent opencode`. They can use the
-existing submit, cancel, status, and answer commands. See the
-[OpenCode wire contract](https://github.com/ThinkerYzu/agent-proxy/blob/v0.3.3/API.md#the-opencode-agent)
-for supported arguments and OpenCode-specific turn endings.
+- **Long prompts arrive whole.** A prompt over about 12,000 bytes could lose
+  its end while Claude was busy, and what was left could be joined with the
+  next prompt, without an error. Chinese text reached that size between 4,000
+  and 5,000 characters. The proxy now sends the whole prompt before it submits
+  it.
+- **Multi-line prompts end their own turn.** Claude Code 2.1.353 records the
+  line breaks of a prompt differently, so the reply to a multi-line prompt
+  could run as an `unowned` turn while the prompt's own turn stayed open until
+  it timed out as `fallback:unmatched`.
+- After a prompt that Claude never confirmed, the proxy no longer types
+  `/exit` at shutdown. That could submit the leftover text as a message, which
+  the next resume then answered.
+
+## Codex
+
+- The `error` message for a Codex system error now includes Codex's own
+  reason, for example a spend cap. The proxy waits up to one second for it.
+- A failed session no longer reports a second `orphan_start` for a process it
+  has already abandoned.
+- A failed session ignores further commands, so a late prompt is no longer
+  acknowledged and left open. Do not wait for an `ack` after the session's
+  `error`.
 
 ## Install
 
 ```sh
-uv tool install thinkeryzu-agent-proxy==0.3.3
+uv tool install thinkeryzu-agent-proxy==0.3.4
 ```
 
-Or run `pip install thinkeryzu-agent-proxy==0.3.3`. The command is
+Or run `pip install thinkeryzu-agent-proxy==0.3.4`. The command is
 `agent-proxy` and the Python import is `agentproxy`. Install and configure
 the agent binary separately.
