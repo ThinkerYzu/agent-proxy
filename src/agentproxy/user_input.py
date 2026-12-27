@@ -196,13 +196,21 @@ class InputRequests:
         r.deliver(native, reason)
         return [] if reason == "answered" else self.resolve(r.key, reason)
 
-    def resolve(self, key: object, reason: str | None = None) -> list[dict]:
+    def resolve(self, key: object, reason: str | None = None, delivered_to: dict | None = None) -> list[dict]:
+        """Close a request and return its one `input_resolved`, or nothing if already closed.
+
+        `delivered_to` is the turn that received the answer, for a question
+        whose answer is a message rather than a reply to the asking turn.
+        """
         r = self.get_key(key)
         if r is None:
             return []
         del self.requests[r.id]
-        return [{"type": "input_resolved", "turn": r.turn, "request": r.id,
-                 "reason": reason or ("answered" if r.state == "answering" else "backend_closed")}]
+        event = {"type": "input_resolved", "turn": r.turn, "request": r.id,
+                 "reason": reason or ("answered" if r.state == "answering" else "backend_closed")}
+        if delivered_to is not None:
+            event["delivered_to"] = delivered_to
+        return [event]
 
     def close(self, reason: str, turn_id: str | None = None) -> list[dict]:
         events = []

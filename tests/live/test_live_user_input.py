@@ -25,10 +25,12 @@ def test_live_user_input_choices_and_text(agent, tmp_path):
                 'Question 3 header Name, question Which name?, options Ada (Ada) and Lin (Lin), multiSelect false. '
                 'Wait for my answers. Then reply exactly INPUT_RECEIVED. Do not ask again or choose for me.')
     else:
-        prompt=('Use request_user_input to ask two questions in one call: id color, header Color, question Which color?, '
-                'options Blue (blue) and Green (green); id name, header Name, question Which name?, '
-                'options Ada (Ada) and Lin (Lin). Wait for the answers, then reply exactly INPUT_RECEIVED. '
-                'Do not choose for me or use any other tools.')
+        # Codex offers request_user_input or request_user_input_async, depending on the model.
+        prompt=('Use request_user_input (or request_user_input_async, whichever you have) to ask two questions in one call: '
+                'id color, header Color, question Which color?, options Blue (blue) and Green (green); '
+                'id name, header Name, question Which name?, options Ada (Ada) and Lin (Lin). '
+                'If the tool returns before I answer, end your turn without other text; my answers then come as a message. '
+                'Once you have my answers, reply exactly INPUT_RECEIVED. Do not choose for me or use any other tools.')
     env=dict(os.environ)
     env['AGENTPROXY_INPUT_TIMEOUT_S']='120'
     proc=subprocess.Popen([sys.executable,'-m','agentproxy.cli','--agent',agent,'--user-input'],
@@ -55,20 +57,28 @@ def test_live_user_input_choices_and_text(agent, tmp_path):
                 assert q['allow_text']
                 answers[q['id']]={'text':'Custom Name'}
         send({'type':'answer','request':request['id'],'answers':answers,'ref':'answer'})
+        # The answer to an asynchronous question can get a turn of its own.
         messages=reader.wait_for(lambda ms:any(m['type']=='input_resolved' for m in ms)
-                                and any(m['type']=='turn_end' for m in ms),90)
+                                and any(m['type']=='text' and 'INPUT_RECEIVED' in m.get('text','') for m in ms)
+                                and any(m['type']=='turn_end' for m in ms)
+                                and ms[-1]['outstanding']['user']==0,90)
         resolutions=[m for m in messages if m['type']=='input_resolved']
         assert len(resolutions)==1 and resolutions[0]['reason']=='answered', messages
         assert any(m['type']=='ack' and m.get('ref')=='answer' for m in messages)
-        assert any(m['type']=='turn_end' and m['outcome']=='success' for m in messages),messages
+        assert all(m['outcome']=='success' for m in messages if m['type']=='turn_end'),messages
+        if request.get('async'):
+            assert resolutions[0]['delivered_to']['kind']=='user',messages
         assert any(m['type']=='text' and 'INPUT_RECEIVED' in m.get('text','') for m in messages),messages
         assert messages[-1]['outstanding']['input']==0
         # The next prompt must bind to another user turn, with no leftover question.
         send({'type':'submit','text':'Reply exactly AFTER_INPUT','ref':'next'})
-        messages=reader.wait_for(lambda ms:len([m for m in ms if m['type']=='turn_end'])==2,60)
-        ends=[m for m in messages if m['type']=='turn_end']
-        assert len(ends)==2 and ends[0]['turn']['id']!=ends[1]['turn']['id'],messages
-        assert all(e['outcome']=='success' for e in ends)
+        def ends_of_next(ms):
+            own=[m['turn']['id'] for m in ms if m['type']=='ack' and m.get('ref')=='next']
+            return [m for m in ms if m['type']=='turn_end' and m['turn']['id'] in own]
+        messages=reader.wait_for(ends_of_next,60)
+        end,=ends_of_next(messages)
+        assert end['outcome']=='success',messages
+        assert len([m for m in messages if m['type']=='input_request'])==1,messages
         proc.stdin.close()
         assert proc.wait(timeout=20)==0
     finally:

@@ -284,7 +284,7 @@ What a client may rely on:
 | `orphan_end` | an adopted process ended, or the proxy stopped watching it | `process`, `status` (`exited`, `killed`, `abandoned`), `exit_code` (int or null), `signal` (int or null) |
 | `state` | reply to `status` | `turns`, `tasks`, `orphans` (Linux only), `input_requests` when user input is enabled, `ref` if the query carried one |
 | `input_request` | the agent asks the client a question | `request` with id, blocking flag, deadline and questions; see [User input](#user-input) |
-| `input_resolved` | a question no longer needs an answer | `request` id and `reason`; see [User input](#user-input) |
+| `input_resolved` | a question no longer needs an answer | `request` id and `reason`; `delivered_to` for an answered [asynchronous question](#asynchronous-codex-questions); see [User input](#user-input) |
 | `error` | a rejected command, or a session failure | `error` (string), `ref` if a rejected command carried one |
 
 Notes on the fields that carry weight:
@@ -453,7 +453,8 @@ multiselect question, `choices` can contain several distinct option ids.
 Answer every question in one batch. Unknown ids, omitted questions, invalid
 selections, empty text, mixing text with choices, and repeated or stale replies
 produce `error` with the command's `ref`, without sending any partial answer.
-Answers continue the original interaction and never create another user turn.
+Answers continue the original interaction and never create another user turn,
+except for an [asynchronous question](#asynchronous-codex-questions).
 
 The immediate `ack` names both the existing `turn` and `request`, and echoes
 `ref`. It means the answer was accepted for delivery. The request becomes
@@ -502,6 +503,42 @@ open, and can remain answerable after EOT until the backend clears it, its own
 deadline expires, or the session closes. Backend turn endings remain
 authoritative in either case.
 
+### Asynchronous Codex questions
+
+Not in v0.3.4 or earlier, which send these questions as `text`.
+
+Some Codex models ask with a tool that does not wait
+(`request_user_input_async`): the turn goes on, and Codex expects the reply
+later as a user message. Such a question is an `input_request` with
+`"async": true` and `"blocking": false`. Display and answer it like any other;
+`header` and the option descriptions are empty, and `allow_text` is true. The
+item's `text` is not sent as well.
+
+What differs is where the answer goes. The proxy sends one message that
+repeats each question above its answer:
+
+- **If a turn is running**, the message joins that turn, even if another turn
+  asked the question.
+- **Otherwise**, or if Codex refuses that, the message gets a user turn of its
+  own. The `ack` for your `answer` is followed by a second `ack`, with no
+  `ref` and no `request`, that announces the new turn. Count and display it
+  like any acknowledged turn. You can cancel it.
+
+`input_resolved` names the turn that got the answer in `delivered_to`:
+
+```json
+{"type":"input_resolved","turn":{"id":"t-1","kind":"user"},"request":"i-1","reason":"answered","delivered_to":{"id":"t-2","kind":"user"}}
+```
+
+`delivered_to` is present only when the answer to an asynchronous question was
+delivered. Dismissal, expiry, cancellation and EOF close the question and send
+nothing to Codex. A later `submit` does not close it, even if its text answers
+the question; dismiss the question in that case. `outstanding.input` stays
+above zero until the question is closed.
+
+A question that cannot be shown as a form, for example one with two equal
+option labels, arrives as `text`.
+
 ### Backend requirements
 
 Claude input support requires **Claude Code >= 2.1.316**, the validated feature
@@ -522,6 +559,8 @@ changed. An explicit disable may leave the tool unavailable. Codex's native
 questions. `isOther` permits text, and `isSecret` supplies the secret marker.
 An optional native `autoResolutionMs` is exposed as `auto_resolution_ms`,
 including in status, but does not authorize choosing a default answer.
+Asynchronous questions are validated on **0.179.0** with a scripted model, and
+their answers use `turn/steer` or `turn/start`.
 
 OpenCode uses native question forms and submits accepted answers through the
 session form endpoint. See the [OpenCode launch settings](#the-opencode-agent).

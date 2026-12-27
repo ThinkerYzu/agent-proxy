@@ -62,6 +62,31 @@ _REFUSALS: dict[str, dict] = {
 _METHOD_NOT_FOUND = -32601
 
 
+def _async_questions(asked: list) -> list:
+    """Codex's asynchronous questions in the shape of its `requestUserInput` ones.
+
+    They have no ids, so each gets its position. Codex always accepts free text.
+    """
+    return [
+        {
+            "id": str(number),
+            "question": question.get("title"),
+            "isOther": True,
+            "options": [{"label": label} for label in question["options"]]
+            if isinstance(question.get("options"), list) else question.get("options"),
+        } if isinstance(question, dict) else question
+        for number, question in enumerate(asked)
+    ]
+
+
+def _answer_message(asked: list, native: dict) -> str:
+    """The user message for a set of answers: each question with its answer below it."""
+    return "\n\n".join(
+        question["title"] + "\n" + ", ".join(native[str(number)])
+        for number, question in enumerate(asked)
+    )
+
+
 class CodexProxy:
     """One codex thread, seen from the client's side of the pipe."""
 
@@ -104,6 +129,10 @@ class CodexProxy:
         self._emitter.input_requests = inputs
         self._permission_items = {}
         self._early_inputs: list[tuple[ServerRequest, float]] = []
+        # `turn/steer` requests not yet answered, by RPC id: the key of the
+        # asynchronous question each one answers, the message it carries,
+        # and the turn it joins.
+        self._steers: dict[int, tuple[object, str, dict]] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -134,6 +163,7 @@ class CodexProxy:
         if self._inputs is not None:
             self._emit(self._inputs.close("error"))
         self._early_inputs.clear()
+        self._steers.clear()
         self._emit(self._tracker.fail_session(reason))
         if self._reaper is not None:
             self._emit([orphan_end_event(e) for e in self._reaper.shutdown(kill=self._kill_orphans)])
@@ -309,7 +339,8 @@ class CodexProxy:
                     key = ("codex", message.params.get("requestId"))
                     self._emit(self._inputs.resolve(key))
                     self._early_inputs = [(r, t) for r, t in self._early_inputs if r.id != message.params.get("requestId")]
-                self._emit(self._session.on_notification(message.method, message.params))
+                if not self._on_async_question(message):
+                    self._emit(self._session.on_notification(message.method, message.params))
             if self._session.failure is not None:
                 self.fail(self._session.failure)
                 return
@@ -354,9 +385,86 @@ class CodexProxy:
             return
         if event is not None:
             self._emit([event])
+        self._close_if_unanswerable(turn)
+
+    def _on_async_question(self, message: Notification) -> bool:
+        """Relay a question Codex asked without waiting; False if this is not one to relay.
+
+        Such a question is an `agentMessage` with a `questions` list. The
+        caller handles the message as usual on False, so a question that
+        cannot be shown as a form still reaches the client as `text`.
+        """
+        params = message.params
+        item = params.get("item") or {}
+        if (self._inputs is None or message.method != "item/completed"
+            or params.get("threadId") != self._session.thread_id
+            or item.get("type") != "agentMessage" or not isinstance(item.get("id"), str)
+            or not isinstance(params.get("turnId"), str)):
+            return False
+        asked = item.get("questions")
+        turn = self._session.turn_ref_of(params["turnId"])
+        if not isinstance(asked, list) or not asked or turn is None:
+            return False
+        key = ("codex-async", item["id"])
+        def deliver(native, reason):
+            if native is not None:
+                self._deliver_message(key, _answer_message(asked, native))
+        try:
+            event = self._inputs.add(key, turn, _async_questions(asked), "codex", False, deliver,
+                                     {"async": True})
+        except ValueError as exc:
+            log.log_text("codex-proxy", f"asynchronous question sent as text: {exc}")
+            return False
+        if event is not None:
+            self._emit([event])
+            self._close_if_unanswerable(turn)
+        return True
+
+    def _deliver_message(self, key: object, text: str) -> None:
+        """Send the answer to an asynchronous question to Codex as a user message.
+
+        It joins the running turn if there is one to join: Codex may be
+        waiting inside that turn for this reply. Otherwise it gets a turn.
+        """
+        running = self._tracker.running_turn
+        codex_id = None if running is None or running.cancel_requested else self._session.codex_turn_of(running.id)
+        if codex_id is None:
+            self._submit_answer(key, text)
+            return
+        request_id = self._peer.request("turn/steer", {
+            "threadId": self._session.thread_id, "expectedTurnId": codex_id,
+            "input": [{"type": "text", "text": text}]})
+        self._steers[request_id] = (key, text, running.ref())
+
+    def _submit_answer(self, key: object, text: str) -> None:
+        """Open a user turn for an answer no running turn took, and close its question."""
+        turn, events = self._tracker.submit(text)
+        self._queue.accept(turn)
+        self._emit(events)
+        self._emit(self._inputs.resolve(key, "answered", turn.ref()))
+        self._send_if_ready()
+
+    def _on_steer_response(self, response: Response) -> None:
+        """Close the question whose answer was steered in, or give the answer its own turn.
+
+        Does nothing if the question closed meanwhile: the client has already
+        been told how it ended.
+        """
+        key, text, turn = self._steers.pop(response.id, (None, "", None))
+        if key is None or self._inputs.get_key(key) is None:
+            return
+        if response.error is not None:
+            log.log_text("codex-proxy", f"turn/steer refused: {response.error.get('message')}")
+            self._submit_answer(key, text)
+            return
+        self._emit(self._inputs.resolve(key, "answered", turn))
+
+    def _close_if_unanswerable(self, turn: dict) -> None:
+        """Close a new request at once if its turn is being cancelled or the client has gone."""
         owner = self._tracker.turn(turn["id"])
-        if self._stdin_closed or (owner is not None and owner.cancel_requested):
-            self._emit(self._inputs.close("cancelled" if owner.cancel_requested else "dismissed", turn["id"]))
+        cancelled = owner is not None and owner.cancel_requested
+        if self._stdin_closed or cancelled:
+            self._emit(self._inputs.close("cancelled" if cancelled else "dismissed", turn["id"]))
 
     def _on_permission(self, request: ServerRequest, turn: dict) -> None:
         params = request.params
@@ -381,15 +489,15 @@ class CodexProxy:
         }, deliver, allow=decisions is None or "accept" in decisions)
         if event is not None:
             self._emit([event])
-        owner = self._tracker.turn(turn["id"])
-        if self._stdin_closed or (owner is not None and owner.cancel_requested):
-            self._emit(self._inputs.close("cancelled" if owner and owner.cancel_requested else "dismissed", turn["id"]))
+        self._close_if_unanswerable(turn)
 
     def _on_response(self, response: Response) -> None:
         if response.method == "turn/start" and response.id == self._turn_start_id:
             self._turn_start_id = None
             self._typed_at = None
             self._emit(self._session.on_turn_started_response(response.result, response.error))
+        elif response.method == "turn/steer":
+            self._on_steer_response(response)
         elif response.error is not None:
             log.log_text(
                 "codex-proxy", f"{response.method} failed: {response.error.get('message')}"

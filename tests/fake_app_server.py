@@ -13,6 +13,8 @@ What a turn does is chosen by its prompt, a space-separated list of steps:
     reply <word>    an agent message
     run <ticks>     a command that takes that many ticks to finish
     approve         ask for approval, then reply with the decision received
+    askasync        ask a question without waiting, as codex 0.179.0 does for
+                    `request_user_input_async`: a message item with `questions`
     spawn           a subagent that answers on the next tick
     fail            end the turn `failed`
     syserr <how>    fail the thread in the order codex 0.179.0 did: status
@@ -140,6 +142,14 @@ class FakeAppServer:
             self._answer(request_id, {})
             if params.get("turnId") == self._active:
                 self._end_turn("interrupted")
+        elif method == "turn/steer":
+            if self._active is None:
+                self._answer(request_id, error={"code": -32600, "message": "no active turn to steer"})
+            elif params.get("expectedTurnId") != self._active:
+                self._answer(request_id, error={"code": -32600, "message": "expected active turn id"})
+            else:
+                self._answer(request_id, {"turnId": self._active})
+                self._user_message(self._active, " ".join(part.get("text", "") for part in params["input"]))
         else:
             self._answer(request_id, error={"code": -32601, "message": f"no {method}"})
 
@@ -236,6 +246,14 @@ class FakeAppServer:
                                          "isBlocking": True, "questions": [{"id":"color", "header":"Color",
                                          "question":"Which color?", "isOther":True, "options":[
                                              {"label":"Blue", "description":"blue"}, {"label":"Green", "description":"green"}]}]}})
+        elif step == "askasync":
+            item = {"type": "agentMessage", "id": self._next_id("call"), "text": "Which color?\n- Blue\n- Green\n\nWhich name?",
+                    "phase": "final_answer", "delivery": "async",
+                    "questions": [{"title": "Which color?", "options": ["Blue", "Green"]},
+                                  {"title": "Which name?", "options": None}]}
+            self._item("started", turn_id, item)
+            self._item("completed", turn_id, item)
+            self._later(1, self._next_step)
         elif step == "spawn":
             self._subagent(turn_id)
         elif step == "fail":
