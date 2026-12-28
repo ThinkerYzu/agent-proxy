@@ -505,7 +505,7 @@ authoritative in either case.
 
 ### Asynchronous Codex questions
 
-Not in v0.3.4 or earlier, which send these questions as `text`.
+New in v0.3.5. Earlier versions send these questions as `text`.
 
 Some Codex models ask with a tool that does not wait
 (`request_user_input_async`): the turn goes on, and Codex expects the reply

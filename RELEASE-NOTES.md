@@ -1,41 +1,36 @@
-# agent-proxy v0.3.4
+# agent-proxy v0.3.5
 
-This release fixes prompts that reached Claude Code cut off or were reported
-under the wrong turn, and improves how a failed Codex session is reported.
-Commands and message types are unchanged. Upgrade if you send prompts to
-Claude Code.
-
-## Claude
-
-- **Long prompts arrive whole.** A prompt over about 12,000 bytes could lose
-  its end while Claude was busy, and what was left could be joined with the
-  next prompt, without an error. Chinese text reached that size between 4,000
-  and 5,000 characters. The proxy now sends the whole prompt before it submits
-  it.
-- **Multi-line prompts end their own turn.** Claude Code 2.1.353 records the
-  line breaks of a prompt differently, so the reply to a multi-line prompt
-  could run as an `unowned` turn while the prompt's own turn stayed open until
-  it timed out as `fallback:unmatched`.
-- After a prompt that Claude never confirmed, the proxy no longer types
-  `/exit` at shutdown. That could submit the leftover text as a message, which
-  the next resume then answered.
+This release relays the questions that Codex asks without waiting for an
+answer. It matters only if you use `--user-input` with Codex. Nothing changes
+for Claude Code and OpenCode.
 
 ## Codex
 
-- The `error` message for a Codex system error now includes Codex's own
-  reason, for example a spend cap. The proxy waits up to one second for it.
-- A failed session no longer reports a second `orphan_start` for a process it
-  has already abandoned.
-- A failed session ignores further commands, so a late prompt is no longer
-  acknowledged and left open. Do not wait for an `ack` after the session's
-  `error`.
+- **Asynchronous questions are input requests.** Some Codex models ask with
+  `request_user_input_async`: the turn goes on, and the reply is expected
+  later. Until now these questions reached clients as plain `text`. They are
+  now `input_request` messages with `"async": true` and `"blocking": false`.
+- **An answer joins the running turn.** If no turn can take it, it gets a user
+  turn of its own, announced by a second `ack` without `ref` and `request`.
+- **`input_resolved` has a new field, `delivered_to`,** which names the turn
+  that got the answer.
 
-## Install
+See [Asynchronous Codex questions](https://github.com/ThinkerYzu/agent-proxy/blob/v0.3.5/API.md#asynchronous-codex-questions).
 
-```sh
-uv tool install thinkeryzu-agent-proxy==0.3.4
+## Upgrading
+
+- Clients that ignore unknown fields need no change to keep working. Count the
+  turn of a second `ack` like any other turn.
+- Without `--user-input`, these questions still arrive as `text`.
+
+## Validation
+
+The offline tests cover this with a scripted app server. The live tests passed
+with Claude Code and OpenCode 2.6.1. Those with a real Codex model have not been
+run for this release.
+
+Install or upgrade with:
+
+```bash
+uv tool install --upgrade thinkeryzu-agent-proxy
 ```
-
-Or run `pip install thinkeryzu-agent-proxy==0.3.4`. The command is
-`agent-proxy` and the Python import is `agentproxy`. Install and configure
-the agent binary separately.

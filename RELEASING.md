@@ -135,7 +135,7 @@ Install Claude, Codex or OpenCode separately and configure authentication for
 the backend you use. GitHub tags remain an alternative.
 
 ```bash
-pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.4'
+pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.5'
 ```
 
 ## Cancelling or withdrawing

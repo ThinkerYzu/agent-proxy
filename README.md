@@ -16,7 +16,8 @@ module docstrings for the reasoning — `turn_tracker.py` on what moves a turn,
 
 ## Status
 
-**v0.3.4** delivers long and multi-line prompts to Claude whole and reports why
+**v0.3.5** relays questions that Codex asks without waiting as input requests.
+v0.3.4 delivered long and multi-line prompts to Claude whole and reported why
 a Codex session failed.
 v0.3.3 added [OpenCode support](#run-opencode), with native provider selection,
 subagent tracking, automation jobs, questions, and permission approvals.
@@ -98,7 +99,7 @@ uvx --from thinkeryzu-agent-proxy agent-proxy --help
 
 For a project environment, use `uv pip install thinkeryzu-agent-proxy` or
 `pip install thinkeryzu-agent-proxy`. Pin with
-`thinkeryzu-agent-proxy==0.3.4` when needed. Claude/Codex must be installed and
+`thinkeryzu-agent-proxy==0.3.5` when needed. Claude/Codex must be installed and
 authenticated separately.
 
 Older GitHub tags used distribution metadata named `agent-proxy`; update
@@ -107,7 +108,7 @@ and the command name are unchanged. GitHub also provides a wheel, source
 archive and installable tag:
 
 ```bash
-pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.4'
+pip install 'git+https://github.com/ThinkerYzu/agent-proxy@v0.3.5'
 ```
 
 [RELEASING.md](https://github.com/ThinkerYzu/agent-proxy/blob/master/RELEASING.md)
